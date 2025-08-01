@@ -1,0 +1,323 @@
+---
+output: html_document
+error: FALSE
+warning: FALSE
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE) 
+
+library(purrr)
+library(readxl)
+library(ggplot2)
+library(dplyr)
+library(zoo)
+library(caret)
+library(car)
+library(stats)
+library(readr)
+library(DT)
+library(formattable)
+library(hrbrthemes)
+library(tidyverse)
+library(plotly)
+library(GGally)
+library(psych)
+library(qgraph)
+library(corrplot)
+library(MASS)
+library(gridExtra)
+library(factoextra)
+library(FactoMineR)
+library(gplots)
+library(CCA)
+
+
+print_df <- function(df) {
+  datatable(df, 
+            options = list(scrollX = TRUE,  # Горизонтальная прокрутка
+                           pageLength = 10, 
+                           autoWidth = TRUE),
+            class = 'display nowrap',       # Отключение переноса текста для удобной прокрутки
+            rownames = FALSE)               # Отключение номеров строк 
+}
+
+create_ggpairs <- function(data, density_diag = TRUE, fig_width = 15, fig_height = 7) {
+  if (density_diag) {
+    ggpairs(data, diag = list(continuous = "densityDiag", discrete = "barDiag", na = "naDiag", mapping = aes(fill = "red")), fig.width = fig_width, fig.height = fig_height)
+  } else {
+    ggpairs(data, diag = list(continuous = "barDiag", mapping = aes(fill = "red")), fig.width = fig_width, fig.height = fig_height)
+  }
+}
+```
+
+
+# Анализ соответствий
+
+## Загрузка данных
+
+Рассмотрим данные, которые были собраны с целью понять, как социальные сети влияют на ментальное здоровье человека. Они содержат информацию о 481 человеке и их ответы на вопросы. 
+
+```{r}
+data <- read.csv("C:/Users/redmi/OneDrive/Документы/R analysis/smmh.csv")
+data <- data[, -1]
+
+new_names <- c(
+  "age", "gender", "relationship", "occupation", "affiliate_organization",
+  "social_media_use", "platforms", "avg_time_per_day", "without_purpose",
+  "distracted", "restless", "distracted_ease", "worries", "concentration",
+  "compare_to_others", "compare_feelings", "validation", "depressed",
+  "daily_activity_flux", "sleeping_issues"
+)
+
+names(data) <- new_names
+
+data <- data[data$gender == "Female" | data$gender == "Male", ]
+
+head(data, 5) |>
+ print_df()
+```
+
+
+**Описание**
+
+1. ***age*** -- возраст
+
+2. ***gender*** -- пол (Male - 0, Female - 1)
+
+3. ***relationship*** -- статус отношений (Divorced, In a relationship, Married, Single)
+
+4. ***occupation*** -- статус профессии (Retired, School Student, Salaried Worker, University Student)
+
+5. ***affiliate_organization*** -- с какими организациями связан человек (School, University, Private, Company, Goverment, N/A)
+
+6. ***social_media_use*** -- использует ли человек соц.сети (No, Yes)
+
+7. ***platforms*** -- какие соц.сети человек использует (Discord, Twitter, Instagram, YouTube, Snapchat, Reddit, Pinterest, TikTok, Facebook)
+
+8. ***avg_time_per_day*** -- среднее время в соц.сетях каждый день (Between 1 and 2 hours, Between 2 and 3 hours, Between 3 and 4 hours,  Between 4 and 5 hours, Less than an Hour, More than 5 hours) 
+
+
+*Далее ответы в шкале от 1 до 5*
+
+
+9. ***without_purpose*** -- как часто человек пользуется соц.сетями без определенной цели 
+
+10. ***distracted*** -- как часто человек отвлекается на соц.сети, когда чем-то занят 
+
+11. ***restless*** -- чувствует ли человек беспокойство, если какое-то время не пользуется соц.сетями
+
+12. ***distracted_ease*** -- насколько легко человек отвлекается на что-либо
+
+13. ***worries*** -- насколько сильно человек беспокоится о чем-либо
+
+14. ***concentration*** -- трудно ли человеку сосредоточиться на чем-либо 
+
+15. ***compare_to_others*** -- как часто человек сравнивает себя с успешными людьми с помощью соц.сетей
+
+16. ***compare_feelings*** -- продолжая предыдущий вопрос, как человек в целом относится к таким сравнениям
+
+17. ***validation*** -- как часто человек ищет подтверждения своей значимости/ценности в соц.сетях
+
+18. ***depressed*** -- как часто человек чувствует себя подавленным 
+
+19. ***daily_activity_flux*** -- как часто колеблется интерес к повседневной деятельности
+
+20. ***sleeping_issues*** -- как часто человек сталкивается с проблемами, связанными со сном
+
+
+#### Разделим платформы на отдельные бинарные признаки и сделаем некоторые признаки факторами
+
+```{r}
+platforms_list <- c("Discord", "Twitter", "Instagram", "YouTube", "Snapchat", "Reddit", "Pinterest", "TikTok", "Facebook")
+
+data[, platforms_list] <- 0
+
+for (i in 1:nrow(data)) {
+  platforms <- strsplit(data$platforms[i], ", ")[[1]] 
+  for (platform in platforms) {
+    if (platform %in% platforms_list) { 
+      data[i, platform] <- 1 
+    }
+  }
+}
+
+data <- data %>%
+  dplyr::select(age, gender, relationship, occupation, affiliate_organization, social_media_use, platforms, 
+    all_of(platforms_list), avg_time_per_day, without_purpose, distracted, restless, distracted_ease, worries, concentration, compare_to_others, compare_feelings, validation, depressed, daily_activity_flux, sleeping_issues)
+
+data$occupation <- factor(data$occupation, levels = c("Retired", "School Student", "Salaried Worker", "University Student"))
+
+data$relationship <- factor(data$relationship, levels = c("Divorced", "In a relationship", "Married", "Single"))
+
+data$avg_time_per_day <- factor(data$avg_time_per_day, levels = c("Less than an Hour", "Between 1 and 2 hours", "Between 2 and 3 hours", "Between 3 and 4 hours", "Between 4 and 5 hours", "More than 5 hours"), labels = c(1, 2, 3, 4, 5, 6))
+
+
+data <- subset(data, select = -c(affiliate_organization, social_media_use))
+```
+
+
+**Таблица сопряженности**
+
+```{r}
+data_long <- data %>%
+  pivot_longer(cols = all_of(platforms_list), 
+               names_to = "platform", 
+               values_to = "used") %>%
+  filter(used == 1) 
+
+contingency_table <- table( data_long$platform, data_long$occupation)
+print(contingency_table)
+```
+Таблица сопряженности показывает распределение использования различных платформ социальных сетей в зависимости от профессии.
+
+Наибольшее использование YouTube и Facebook наблюдается среди студентов университетов и наемных работников.
+
+Школьники чаще используют Instagram и YouTube, чем другие платформы.
+
+Пенсионеры менее активны на всех платформах.
+
+**Ballon plot**
+
+```{r chunk_name_1, fig.width=20, fig.height=13}
+balloonplot(t(contingency_table), 
+            xlab ="", ylab="",
+            label = FALSE, show.margins = FALSE)
+```
+
+
+Этот график наглядно демонстрирует распределение категорий, где размер шариков отражает частоту использования платформы определенной группой. 
+
+### Результаты СА
+
+```{r}
+ca_result <- CA(contingency_table, graph = FALSE)
+print(ca_result)
+```
+
+Результат теста хи-квадрат показывает, что существует статистически значимая связь между профессией (occupation) и использованием социальных сетей, так как нулевая гипотеза о независимости отвергается. 
+
+
+```{r}
+eig.val <- get_eigenvalue(ca_result)
+datatable(eig.val)
+```
+
+
+```{r}
+row <- get_ca_row(ca_result)
+datatable(row$coord)
+```
+**Corrplot для соц.сетей**
+
+```{r}
+corrplot(row$cos2, is.corr=FALSE)
+```
+
+cos2 показывает, насколько хорошо каждая категория объясняется выделенными осями. Первая хорошо описывает практически все соц.сети, за исключением Pinterest и Reddit, которые хорошо описываются второй осью. Третья ось вносит малый вклад во все признаки. 
+
+
+```{r}
+col <- get_ca_col(ca_result)
+datatable(col$coord)
+```
+
+**Corrplot для профессий**
+
+Retired, Salaried Worker, University Student -- хорошо описываются первой осью, а School Student -- второй осью.
+
+```{r}
+corrplot(col$cos2, is.corr=FALSE)
+```
+
+**Biplot**
+
+```{r}
+fviz_ca_biplot(ca_result,  
+               col.row = "cos2",
+               gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"), 
+               repel = TRUE)
+```
+
+Этот график показывает взаимосвязь между платформами и профессиями. 
+
+University Student находится ближе к YouTube, Facebook, TikTok и Instagram что свидетельствует о популярности этих соц.сетей среди студентов. 
+
+Salaried Worker находится ближе к YouTube и Facebook, то есть эти соц.сети чаще чем другие соц.сети используют работающие люди. 
+
+
+**Biplot (correct ver)**
+
+```{r}
+fviz_ca_biplot(ca_result, 
+               map ="colgreen", 
+               arrow = c(TRUE, FALSE),
+               col.row = "cos2",
+               gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"), 
+               repel = TRUE)
+```
+
+Если рассматривать более корректную версию биплота, то получим, что наиболее популярны среди
+
+1. School Student -- TikTok, Reddit, Pinterst, Instagram
+
+2. University Student -- TikTok, Instagram, Discord, Snapchat
+
+3. Salaried Worker -- Twitter, Facebook, YouTube
+
+4. Retired -- YouTube
+
+
+## Множественный анализ соответствий
+
+MCA как и PCA помогает уменьшить размерность данных, однако он предназначен для категориальных переменных.
+
+Конкретно для моей задачи не совсем корректно применять MCA, так как оценки нельзя расценивать как категориальные переменные. Однако все равно попробуем посмотреть, что получится. 
+
+Для множественного анализа соответствий рассмотрим ответы на вопросы. 
+
+```{r}
+data_mca <- subset(data, select = -c(age, gender, relationship, occupation, platforms, Discord, Twitter, Instagram, YouTube, Snapchat, Reddit, Pinterest, TikTok, Facebook, avg_time_per_day))
+
+data_mca <- as.data.frame(lapply(data_mca, factor))
+
+mca_result <- MCA(data_mca, method = "Burt", graph = FALSE) 
+```
+
+**Screeplot**
+
+```{r}
+eig.val <- get_eigenvalue(mca_result)
+fviz_screeplot(mca_result, addlabels = TRUE, ylim = c(0, 40))
+```
+
+Отображает долю объясненной дисперсии для каждой компоненты. В данном случае первые две копоненты описывают примерно 48% дисперсии, что довольно мало. 
+
+**Biplot**
+
+```{r}
+fviz_mca_biplot(mca_result, 
+               ggtheme = theme_minimal())
+```
+
+**Графики для признаков и индивидов**
+
+
+```{r}
+fviz_mca_var(mca_result, 
+             col.var = "cos2",
+             gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"), 
+             repel = TRUE, 
+             ggtheme = theme_minimal())
+```
+
+На основе данного графика, можно предположить, что людей, отвечающих 2, 3 и 4 -- большинство, так как соответствующие признаки расположены ближе к центру графика. Людей, отвечающих 1, как и отвечающих 5, намного меньше. 
+
+
+```{r}
+fviz_mca_ind(mca_result, col.ind = "cos2", 
+             gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"),
+             ggtheme = theme_minimal())
+```
+
+Значения cos2 показывают, насколько хорошо индивиды проецируются на оси MCA. Как  видно из этого графика, люди, которые в основном отвечали 2, 3, 4, представлены на графики хуже чем те, кто отвечал 1 и 5. 
